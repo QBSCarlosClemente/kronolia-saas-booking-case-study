@@ -28,35 +28,54 @@ Sistema SaaS multi-tenant que automatiza reservas 24/7, sincroniza con Google Ca
 
 ## Arquitectura
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│                    FRONTEND (Next.js 14 + SSR)               │
-│  ┌──────────────┐  ┌──────────────┐  ┌────────────────────┐ │
-│  │Portal Público│  │   Portal     │  │      Admin         │ │
-│  │  /dr-garcia  │  │ Profesional  │  │   (Multi-tenant)   │ │
-│  │  (Reservas)  │  │  (Gestión)   │  │   (Plataforma)     │ │
-│  └──────┬───────┘  └──────┬───────┘  └────────┬───────────┘ │
-└─────────┼─────────────────┼───────────────────┼─────────────┘
-          │                 │                   │
-┌─────────▼─────────────────▼───────────────────▼─────────────┐
-│                      API REST (Node.js)                      │
-│  ┌─────────┐ ┌──────────┐ ┌──────────┐ ┌─────────────────┐ │
-│  │Bookings │ │ Calendar │ │ WhatsApp │ │    Payments      │ │
-│  │ Engine  │ │  Sync    │ │ Notify   │ │  (Mercado Pago)  │ │
-│  └────┬────┘ └────┬─────┘ └────┬─────┘ └───────┬─────────┘ │
-└───────┼───────────┼────────────┼────────────────┼───────────┘
-        │      ┌────▼─────┐ ┌───▼──────┐   ┌─────▼──────┐
-        │      │  Google  │ │  Twilio  │   │  Mercado   │
-        │      │ Calendar │ │ WhatsApp │   │   Pago     │
-        │      │   API    │ │ Business │   │   API      │
-        │      └──────────┘ └──────────┘   └────────────┘
-┌───────▼─────────────────────────────────────────────────────┐
-│       PostgreSQL (Prisma ORM) + Redis Cache                  │
-│  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐       │
-│  │ Tenants  │ │Bookings  │ │ Services │ │Payments  │       │
-│  │ (Orgs)   │ │(Citas)   │ │(Catálogo)│ │(Cobros)  │       │
-│  └──────────┘ └──────────┘ └──────────┘ └──────────┘       │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+graph TB
+    subgraph "🌐 Frontend — Next.js 14 SSR"
+        PUBLIC["Portal Público<br/>/dr-garcia<br/>(SSR + SEO)"]
+        PROF["Portal<br/>Profesional<br/>(Gestión)"]
+        ADMIN["Admin<br/>Multi-tenant<br/>(Plataforma)"]
+    end
+
+    subgraph "⚡ API REST — Node.js"
+        BOOK["Bookings<br/>Engine"]
+        CAL["Calendar<br/>Sync"]
+        WA["WhatsApp<br/>Notify"]
+        PAY["Payments<br/>Mercado Pago"]
+    end
+
+    subgraph "🔗 Servicios Externos"
+        GCAL["Google<br/>Calendar API"]
+        TWILIO["Twilio<br/>WhatsApp"]
+        MP["Mercado<br/>Pago API"]
+    end
+
+    subgraph "💾 Datos"
+        PG[("PostgreSQL<br/>+ RLS")]
+        REDIS[("Redis<br/>Cache")]
+    end
+
+    PUBLIC --> BOOK
+    PROF --> BOOK
+    PROF --> CAL
+    ADMIN --> PAY
+
+    BOOK --> PG
+    BOOK --> REDIS
+    CAL <-->|Bidireccional| GCAL
+    WA --> TWILIO
+    PAY --> MP
+
+    BOOK -.->|Evento: Cita creada| WA
+
+    style PUBLIC fill:#1e3a5f,stroke:#3b82f6,color:#f1f5f9
+    style PROF fill:#1e3a5f,stroke:#3b82f6,color:#f1f5f9
+    style ADMIN fill:#1e3a5f,stroke:#3b82f6,color:#f1f5f9
+    style BOOK fill:#334155,stroke:#22c55e,color:#f1f5f9
+    style CAL fill:#334155,stroke:#22c55e,color:#f1f5f9
+    style WA fill:#334155,stroke:#22c55e,color:#f1f5f9
+    style PAY fill:#334155,stroke:#22c55e,color:#f1f5f9
+    style PG fill:#44403c,stroke:#f97316,color:#f1f5f9
+    style REDIS fill:#44403c,stroke:#f97316,color:#f1f5f9
 ```
 
 ### Stack Tecnológico
@@ -94,17 +113,48 @@ Sistema SaaS multi-tenant que automatiza reservas 24/7, sincroniza con Google Ca
 
 ### 3. Sincronización Bidireccional con Google Calendar
 
-**Problema:** Los profesionales ya usan Google Calendar. No van a abandonar su herramienta por otra.
+```mermaid
+sequenceDiagram
+    participant K as 📅 Kronolia
+    participant G as 📆 Google Calendar
+    participant W as 💬 WhatsApp
 
-**Decisión:** Sincronización bidireccional vía webhooks. Las citas de Kronolia aparecen en el Google Calendar del profesional, y los eventos externos del calendario bloquean automáticamente la disponibilidad en Kronolia.
+    Note over K,G: Flujo 1: Cita creada en Kronolia
+    K->>G: Crear evento en calendario
+    K->>W: Recordatorio 24h antes
+    K->>W: Recordatorio 2h antes
+
+    Note over K,G: Flujo 2: Evento creado en Google
+    G->>K: Webhook: nuevo evento
+    K->>K: Bloquear disponibilidad
+
+    Note over K,G: Flujo 3: Paciente responde WhatsApp
+    W->>K: "CANCELAR"
+    K->>G: Eliminar evento
+    K->>K: Liberar horario
+```
 
 **Complejidad:** Manejo de conflictos de concurrencia, zonas horarias, y eventos recurrentes.
 
 ### 4. Reserva Sin Registro + Seña Opcional
 
-**Problema:** Cada paso de fricción en el proceso de reserva pierde clientes.
+```mermaid
+graph LR
+    A["👤 Cliente<br/>selecciona servicio"] --> B["📅 Elige<br/>horario"]
+    B --> C["📝 Nombre<br/>+ Teléfono"]
+    C --> D{Seña<br/>requerida?}
+    D -->|No| E["✅ Reserva<br/>confirmada"]
+    D -->|Sí| F["💳 Pago<br/>Mercado Pago"]
+    F --> E
+    E --> G["💬 WhatsApp<br/>confirmación"]
 
-**Decisión:** Los clientes pueden reservar en 60 segundos sin crear cuenta. Solo nombre, teléfono y selección de horario. Opcionalmente, el profesional puede configurar cobro de seña vía Mercado Pago para reducir no-shows.
+    style A fill:#1e293b,stroke:#3b82f6,color:#f1f5f9
+    style B fill:#1e293b,stroke:#3b82f6,color:#f1f5f9
+    style C fill:#1e293b,stroke:#3b82f6,color:#f1f5f9
+    style E fill:#22c55e,stroke:#16a34a,color:#fff
+    style F fill:#334155,stroke:#eab308,color:#f1f5f9
+    style G fill:#334155,stroke:#22c55e,color:#f1f5f9
+```
 
 ---
 
@@ -115,13 +165,6 @@ Sistema SaaS multi-tenant que automatiza reservas 24/7, sincroniza con Google Ca
 - **Mobile-first** — 80% del tráfico viene de celulares
 - **Sin registro** para reservar
 - **Responsive** · **SSR** · **WCAG 2.1** · **SEO Ready**
-
-### Módulos
-```
-Portal Público:  Selección de servicio → Calendario → Datos → Confirmación
-Panel Profesional: Dashboard → Calendario → Citas → Servicios → Horarios → Clientes
-Panel Admin:     Dashboard → Profesionales → Planes → Configuración
-```
 
 ---
 
@@ -134,19 +177,13 @@ Panel Admin:     Dashboard → Profesionales → Planes → Configuración
 | Tiempo admin | Cero gestión manual de mensajes y agenda |
 | Imagen | Página pública propia + confirmaciones automáticas |
 
-### Modelo de Negocio
-- Suscripciones mensuales recurrentes (Básico / Profesional)
-- Comisión por pagos de señas procesadas
-- Bajo costo de adquisición (referidos entre colegas)
-- Data de comportamiento para upselling
-
 ---
 
 ## Lecciones Aprendidas
 
 1. **WhatsApp > Email para recordatorios en LATAM**: La tasa de apertura de WhatsApp es 5x mayor que email. Los recordatorios 24h y 2h antes redujeron no-shows dramáticamente.
 
-2. **El onboarding del profesional es el cuello de botella**: No importa qué tan bueno sea el producto si el profesional no completa su configuración. Invertí en un wizard guiado que configura servicios, horarios y conecta Google Calendar en menos de 10 minutos.
+2. **El onboarding del profesional es el cuello de botella**: Invertí en un wizard guiado que configura servicios, horarios y conecta Google Calendar en menos de 10 minutos.
 
 3. **Mercado Pago > Stripe para LATAM**: Para el mercado mexicano y latinoamericano, Mercado Pago tiene mejor penetración, menores comisiones y soporte para OXXO pay.
 
@@ -158,4 +195,3 @@ Panel Admin:     Dashboard → Profesionales → Planes → Configuración
 Senior Software Engineer | IT/OT Integration Specialist
 
 [![LinkedIn](https://img.shields.io/badge/LinkedIn-Carlos_Clemente-0A66C2?style=flat&logo=linkedin)](https://www.linkedin.com/in/carlosclemente-qbs/)
-[![Email](https://img.shields.io/badge/Email-carlos.clemente@qbsoft.com.mx-D14836?style=flat&logo=gmail)](mailto:carlos.clemente@qbsoft.com.mx)
